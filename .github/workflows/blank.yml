@@ -1,67 +1,53 @@
-#!/bin/bash
-set -euo pipefail
+name: Setup Ubuntu VM with SSH Key
 
-# =============================
-# Ubuntu 22.04 VM (Auto Setup with SSH Key)
-# =============================
+on:
+  workflow_dispatch: # manual trigger
+  schedule:
+    - cron: "0 * * * *" # every hour
 
-clear
-cat << "EOF"
-================================================
-  _    _  ____  _____ _____ _   _  _____ ____   ______     ________
- | |  | |/ __ \|  __ \_   _| \ | |/ ____|  _ \ / __ \ \   / /___  /
- | |__| | |  | | |__) || | |  \| | |  __| |_) | |  | \ \_/ /   / /
- |  __  | |  | |  ___/ | | |   \ | | |_ |  _ <| |  | |\   /   / /
- | |  | | |__| | |    _| |_| |\  | |__| | |_) | |__| | | |   / /__
- |_|  |_|\____/|_|   |_____|_| \_|\_____|____/ \____/  |_|  /_____|
-                                                                  
-              POWERED BY HOPINGBOYZ             
-================================================
-EOF
+jobs:
+  setup-vm:
+    runs-on: ubuntu-latest
 
-# =============================
-# Configurable Variables
-# =============================
-VM_DIR="$HOME/vm"
-IMG_FILE="$VM_DIR/ubuntu-cloud.img"
-SEED_FILE="$VM_DIR/seed.iso"
-MEMORY=32768   # 32GB RAM
-CPUS=8
-SSH_PORT=24
-DISK_SIZE=100G
-SSH_KEY="$HOME/.ssh/ubuntu_vm_key"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-mkdir -p "$VM_DIR"
-cd "$VM_DIR"
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-kvm libvirt-daemon-system libvirt-clients bridge-utils virtinst cloud-image-utils
 
-# =============================
-# SSH Key Setup
-# =============================
-if [ ! -f "$SSH_KEY" ]; then
-    echo "[INFO] Generating new SSH key..."
-    ssh-keygen -t ed25519 -f "$SSH_KEY" -N "" -C "ubuntu22-vm"
-    echo "[INFO] SSH key generated at $SSH_KEY"
-else
-    echo "[INFO] SSH key already exists at $SSH_KEY"
-fi
+      - name: Generate SSH key
+        run: |
+          SSH_KEY="$HOME/.ssh/ubuntu_vm_key"
+          if [ ! -f "$SSH_KEY" ]; then
+            ssh-keygen -t ed25519 -f "$SSH_KEY" -N "" -C "ubuntu22-vm"
+          fi
 
-# =============================
-# VM Image Setup
-# =============================
-if [ ! -f "$IMG_FILE" ]; then
-    echo "[INFO] VM image not found, creating new VM..."
-    wget -q https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64.img -O "$IMG_FILE"
-    qemu-img resize "$IMG_FILE" "$DISK_SIZE"
+      - name: Setup Ubuntu VM
+        run: |
+          VM_DIR="$HOME/vm"
+          IMG_FILE="$VM_DIR/ubuntu-cloud.img"
+          SEED_FILE="$VM_DIR/seed.iso"
+          SSH_KEY="$HOME/.ssh/ubuntu_vm_key"
+          mkdir -p "$VM_DIR"
+          cd "$VM_DIR"
 
-    # Cloud-init config with hostname = ubuntu22
-    cat > user-data <<EOF
+          # Download image if not exists
+          if [ ! -f "$IMG_FILE" ]; then
+            wget -q https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64.img -O "$IMG_FILE"
+            qemu-img resize "$IMG_FILE" 100G
+
+            # Cloud-init user-data
+            cat > user-data <<EOF
 #cloud-config
 hostname: ubuntu22
 manage_etc_hosts: true
 disable_root: false
-ssh_pwauth: true
 ssh_authorized_keys:
   - $(cat "$SSH_KEY.pub")
+ssh_pwauth: true
 chpasswd:
   list: |
     root:root
@@ -78,29 +64,28 @@ runcmd:
  - systemctl restart ssh
 EOF
 
-    cat > meta-data <<EOF
+            cat > meta-data <<EOF
 instance-id: iid-local01
 local-hostname: ubuntu22
 EOF
 
-    cloud-localds "$SEED_FILE" user-data meta-data
-    echo "[INFO] VM setup complete!"
-else
-    echo "[INFO] VM image found, skipping setup..."
-fi
+            cloud-localds "$SEED_FILE" user-data meta-data
+          fi
 
-# =============================
-# Start VM
-# =============================
-echo "[INFO] Starting VM..."
-exec qemu-system-x86_64 \
-    -enable-kvm \
-    -m "$MEMORY" \
-    -smp "$CPUS" \
-    -cpu host \
-    -drive file="$IMG_FILE",format=qcow2,if=virtio \
-    -drive file="$SEED_FILE",format=raw,if=virtio \
-    -boot order=c \
-    -device virtio-net-pci,netdev=n0 \
-    -netdev user,id=n0,hostfwd=tcp::"$SSH_PORT"-:22 \
-    -nographic -serial mon:stdio
+      - name: Start VM
+        run: |
+          VM_DIR="$HOME/vm"
+          IMG_FILE="$VM_DIR/ubuntu-cloud.img"
+          SEED_FILE="$VM_DIR/seed.iso"
+
+          qemu-system-x86_64 \
+            -enable-kvm \
+            -m 32768 \
+            -smp 8 \
+            -cpu host \
+            -drive file="$IMG_FILE",format=qcow2,if=virtio \
+            -drive file="$SEED_FILE",format=raw,if=virtio \
+            -boot order=c \
+            -device virtio-net-pci,netdev=n0 \
+            -netdev user,id=n0,hostfwd=tcp::24-:22 \
+            -nographic -serial mon:stdio
